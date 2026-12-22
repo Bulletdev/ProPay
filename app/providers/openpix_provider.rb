@@ -28,7 +28,7 @@ class OpenpixProvider < BaseProvider
     }
   end
 
-  def cancel_charge(txid:)
+  def cancel_charge(txid:, **)
     http = HTTPX.with(timeout: { connect_timeout: 5, read_timeout: 10 })
     response = http.delete("#{BASE_URL}/charge/#{txid}", headers: auth_headers)
     [200, 204].include?(response.status)

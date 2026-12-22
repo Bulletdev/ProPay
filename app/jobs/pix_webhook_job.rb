@@ -11,7 +11,7 @@ class PixWebhookJob
     event = WebhookEvent[webhook_event_id]
     return unless event&.status == 'pending'
 
-    end_to_end_id = extract_e2e_id(event.payload)
+    end_to_end_id = extract_e2e_id(event)
     charge        = resolve_charge(event)
     return unless charge
 
@@ -27,19 +27,37 @@ class PixWebhookJob
 
   private
 
-  def extract_e2e_id(payload)
-    payload.dig('pix', 0, 'endToEndId') || payload['endToEndId']
+  def extract_e2e_id(event)
+    payload = event.payload
+    if event.provider == 'stripe'
+      # PIX e2e id is not reliably exposed; the PaymentIntent id is a stable unique ref.
+      payload.dig('data', 'object', 'id')
+    else
+      payload.dig('pix', 0, 'endToEndId') || payload['endToEndId']
+    end
   end
 
   def resolve_charge(event)
     payload = event.payload
-    txid    = payload.dig('charge', 'correlationID') || payload['correlationID']
-    charge  = Charge.first(txid: txid)
+    txid    = if event.provider == 'stripe'
+                payload.dig('data', 'object', 'metadata', 'propay_txid')
+              else
+                payload.dig('charge', 'correlationID') || payload['correlationID']
+              end
+
+    charge = Charge.first(txid: txid)
+    charge ||= resolve_stripe_charge_by_provider_id(event) if event.provider == 'stripe'
+
     unless charge
       event.update(status: 'failed', error_message: "charge not found txid=#{txid}",
                    attempts: event.attempts + 1)
     end
     charge
+  end
+
+  def resolve_stripe_charge_by_provider_id(event)
+    pid = event.payload.dig('data', 'object', 'id')
+    pid && Charge.first(provider_id: pid)
   end
 
   def process_reference(charge, end_to_end_id)

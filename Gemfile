@@ -19,6 +19,7 @@ gem 'roda',              '~> 3.103'
 gem 'sequel',            '~> 5.75'
 gem 'sequel_pg',         '~> 1.17', require: false
 gem 'sidekiq',           '~> 7.1'
+gem 'stripe',            '~> 13.0'
 
 gem 'rack-cors',         '~> 2.0'
 

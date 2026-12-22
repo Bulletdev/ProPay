@@ -18,8 +18,9 @@ class ChargesHandler
       end
 
       customer = find_customer!
+      merchant = resolve_merchant(body)
 
-      service = PixChargeService.new(customer: customer)
+      service = PixChargeService.new(customer: customer, merchant: merchant)
       charge  = service.create!(
         amount_cents: Integer(body['amount_cents']),
         description: body['description'].to_s,
@@ -31,6 +32,8 @@ class ChargesHandler
 
       @r.response.status = 201
       Oj.dump({ data: serialize(charge) }, mode: :compat)
+    rescue ArgumentError => e
+      @r.halt(422, Oj.dump({ error: e.message }, mode: :compat))
     end
 
     @r.on :txid do |txid|
@@ -43,7 +46,11 @@ class ChargesHandler
 
       @r.delete do
         customer = find_customer!
-        service  = PixChargeService.new(customer: customer)
+        # Load the charge to resolve its merchant (for the right provider). A missing
+        # charge falls through to cancel!, which raises ArgumentError -> 422 (unchanged).
+        existing = Charge.first(txid: txid, customer_id: customer.id)
+        merchant = existing&.merchant_id ? Merchant.first(id: existing.merchant_id) : nil
+        service  = PixChargeService.new(customer: customer, merchant: merchant)
         charge   = service.cancel!(txid: txid)
         Oj.dump({ data: serialize(charge) }, mode: :compat)
       rescue ArgumentError => e
@@ -83,6 +90,17 @@ class ChargesHandler
     c = Customer.first(owner_type: 'user', owner_id: @auth.user_id)
     @r.halt(404, Oj.dump({ error: 'customer not found' }, mode: :compat)) unless c
     c
+  end
+
+  # Optional: resolves the merchant (connected account) that receives the funds.
+  # Absent for legacy single-tenant PIX providers (Efi/OpenPix).
+  def resolve_merchant(body)
+    ref = body['merchant_ref']
+    return nil if ref.nil? || ref.to_s.empty?
+
+    merchant = Merchant.first(external_ref: ref.to_s)
+    @r.halt(422, Oj.dump({ error: "merchant not found: #{ref}" }, mode: :compat)) unless merchant
+    merchant
   end
 
   def serialize(charge)

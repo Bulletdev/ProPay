@@ -13,12 +13,15 @@ ENV['PROPAY_OPENPIX_APP_ID']     ||= 'test_openpix_app_id'
 ENV['PROPAY_OPENPIX_SECRET']     ||= 'test_openpix_secret'
 ENV['PROPAY_OPENPIX_SECRET_PREV'] ||= ''
 ENV['PROPAY_PROVIDER']           ||= 'openpix'
+ENV['PROPAY_STRIPE_SECRET_KEY']     ||= 'sk_test_dummy'
+ENV['PROPAY_STRIPE_WEBHOOK_SECRET'] ||= 'whsec_test_dummy'
+ENV['PROPAY_STRIPE_API_VERSION']    ||= '2024-06-20'
 ENV['PROSTAFF_API_URL']          ||= 'http://prostaff-api:3000'
 
 PROPAY_VERSION  = '1.0.0' unless defined?(PROPAY_VERSION)
 SUPPORTED_PLANS = %w[pro_monthly pro_annual enterprise].freeze unless defined?(SUPPORTED_PLANS)
 PIX_KEY_TYPES   = %w[cpf cnpj email phone random].freeze unless defined?(PIX_KEY_TYPES)
-VALID_PROVIDERS = %w[openpix efi].freeze unless defined?(VALID_PROVIDERS)
+VALID_PROVIDERS = %w[openpix efi stripe].freeze unless defined?(VALID_PROVIDERS)
 
 require 'sequel'
 require 'oj'
@@ -104,4 +107,17 @@ end
 
 def create_wallet(user_id: '1', balance_cents: 0)
   Wallet.create(user_id: user_id.to_s, balance_cents: balance_cents)
+end
+
+def create_merchant(external_ref: 'effront', stripe_account_id: 'acct_test123',
+                    status: 'active', capabilities: { 'pix_payments' => 'active' })
+  Merchant.create(
+    external_ref: external_ref,
+    provider: 'stripe',
+    stripe_account_id: stripe_account_id,
+    country: 'BR',
+    status: status,
+    capabilities: Sequel.pg_json_wrap(capabilities),
+    metadata: Sequel.pg_json_wrap({})
+  )
 end
