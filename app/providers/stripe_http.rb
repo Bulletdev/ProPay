@@ -33,13 +33,13 @@ module StripeHttp
     Oj.load(response.body.to_s, mode: :compat)
   end
 
-  def stripe_headers(account_id:, idempotency_key: nil)
+  def stripe_headers(account_id: nil, idempotency_key: nil)
     headers = {
       'Authorization' => "Bearer #{secret_key}",
       'Content-Type' => 'application/x-www-form-urlencoded',
-      'Stripe-Version' => api_version,
-      'Stripe-Account' => account_id
+      'Stripe-Version' => api_version
     }
+    headers['Stripe-Account'] = account_id if account_id
     headers['Idempotency-Key'] = idempotency_key if idempotency_key
     headers
   end

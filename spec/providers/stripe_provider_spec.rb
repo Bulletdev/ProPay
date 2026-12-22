@@ -75,13 +75,14 @@ RSpec.describe StripeProvider do
       end
     end
 
-    context 'without a merchant' do
+    context 'without a merchant (platform charge)' do
       let(:provider) { described_class.new(merchant: nil) }
 
-      it 'raises ArgumentError' do
-        expect do
-          provider.create_charge(amount_cents: 2000, description: 'T', txid: txid, expires_in: 3600)
-        end.to raise_error(ArgumentError, /stripe_account_id/)
+      it 'charges the platform account without a Stripe-Account header' do
+        provider.create_charge(amount_cents: 2000, description: 'T', txid: txid, expires_in: 3600)
+        expect(WebMock).to(have_requested(:post, 'https://api.stripe.com/v1/payment_intents').with do |req|
+          req.headers.keys.none? { |k| k.casecmp('stripe-account').zero? }
+        end)
       end
     end
 

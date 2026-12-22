@@ -31,8 +31,11 @@ class StripeProvider < BaseProvider
   end
 
   def create_charge(amount_cents:, description:, txid:, expires_in:)
-    account_id = connected_account_id!
-    fee        = application_fee_for(amount_cents)
+    # With a merchant: Connect direct charge on its connected account (+ app fee).
+    # Without a merchant: charge on the platform account (no fee) - used until the
+    # Connect platform/merchant onboarding is in place.
+    account_id = @merchant&.stripe_account_id
+    fee        = account_id ? application_fee_for(amount_cents) : nil
     idem       = "propay-charge-#{txid}"
 
     # Newer accounts reject `payment_method_types` (dynamic payment methods).
@@ -66,7 +69,7 @@ class StripeProvider < BaseProvider
   def cancel_charge(provider_id: nil, **)
     raise ArgumentError, 'stripe cancel requires provider_id (PaymentIntent id)' unless provider_id
 
-    cancel_payment_intent(provider_id, account_id: connected_account_id!)
+    cancel_payment_intent(provider_id, account_id: @merchant&.stripe_account_id)
     true
   end
 
@@ -100,13 +103,6 @@ class StripeProvider < BaseProvider
     ENV.fetch('PROPAY_STRIPE_API_VERSION', DEFAULT_VERSION)
   end
 
-  def connected_account_id!
-    id = @merchant&.stripe_account_id
-    raise ArgumentError, 'stripe provider requires a merchant with a stripe_account_id' unless id
-
-    id
-  end
-
   def application_fee_for(amount_cents)
     bps   = Integer(ENV.fetch('PROPAY_STRIPE_FEE_BPS', '0'))
     fixed = Integer(ENV.fetch('PROPAY_STRIPE_FEE_FIXED_CENTS', '0'))
@@ -125,10 +121,9 @@ class StripeProvider < BaseProvider
   def create_payment_intent(params, account_id:, idempotency_key:)
     if stripe_gem?
       begin
-        obj = Stripe::PaymentIntent.create(
-          params,
-          { stripe_account: account_id, idempotency_key: idempotency_key, api_key: secret_key }
-        )
+        opts = { idempotency_key: idempotency_key, api_key: secret_key }
+        opts[:stripe_account] = account_id if account_id
+        obj = Stripe::PaymentIntent.create(params, opts)
         return JSON.parse(obj.to_json)
       rescue Stripe::APIConnectionError
         # fall through to the httpx fallback
@@ -141,7 +136,9 @@ class StripeProvider < BaseProvider
   def cancel_payment_intent(pi_id, account_id:)
     if stripe_gem?
       begin
-        Stripe::PaymentIntent.cancel(pi_id, {}, { stripe_account: account_id, api_key: secret_key })
+        opts = { api_key: secret_key }
+        opts[:stripe_account] = account_id if account_id
+        Stripe::PaymentIntent.cancel(pi_id, {}, opts)
         return
       rescue Stripe::APIConnectionError
         # fall through
