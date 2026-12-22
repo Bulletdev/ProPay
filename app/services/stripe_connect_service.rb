@@ -48,11 +48,12 @@ class StripeConnectService
   # Embedded onboarding: returns a client_secret for @stripe/connect-js.
   # Must only be returned to the authenticated, authorized tenant user.
   def account_session_secret!(merchant:)
-    session = post_form('/v1/account_sessions', {
-                          account: merchant.stripe_account_id,
-                          components: { account_onboarding: { enabled: true } }
-                        })
-    session['client_secret']
+    # `account_session` is the parsed Stripe API response, not a web/Rack session.
+    account_session = post_form(
+      '/v1/account_sessions',
+      { account: merchant.stripe_account_id, components: { account_onboarding: { enabled: true } } }
+    )
+    account_session['client_secret']
   end
 
   # Reconciles capability status onto the Merchant (call from webhook or on demand).
