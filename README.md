@@ -216,6 +216,7 @@ Todas as mutações exigem `Idempotency-Key: <uuid-v4>`.
 - `GET /v1/ready` - Readiness (DB + Redis)
 
 #### Cobranças PIX
+
 - `POST   /v1/charges` - Criar cobrança (aceita `merchant_ref` opcional no body para rotear a uma connected account Stripe)
 - `GET    /v1/charges/:txid` - Consultar
 - `DELETE /v1/charges/:txid` - Cancelar
@@ -258,6 +259,7 @@ Todas as mutações exigem `Idempotency-Key: <uuid-v4>`.
 - `POST   /v1/customers` - Registrar usuário como cliente PIX (find-or-create, idempotente)
 
 #### Merchants (Stripe Connect)
+
 - `POST   /v1/merchants` - Cria connected account (body: `external_ref`, `contact_email`; opcionais `display_name`, `country`, `entity_type`)
 - `GET    /v1/merchants/:ref` - Status do merchant + capabilities
 - `POST   /v1/merchants/:ref/onboarding_link` - URL de onboarding hospedado (body: `refresh_url`, `return_url`)
@@ -328,21 +330,25 @@ Abstração unificada - o provider é resolvido por `PROPAY_PROVIDER` (default g
 ### WEBHOOKS
 
 **Endpoints:**
+
 - `POST /v1/webhooks/openpix` - Confirmação de PIX (OpenPix)
 - `POST /v1/webhooks/stripe` - Eventos do Stripe (PaymentIntent)
 
 **Comum aos dois:**
+
 - Sempre responde `200 OK` em < 100ms (processamento assíncrono via Sidekiq)
 - Validação de assinatura obrigatória (retorna `401` em assinatura inválida)
 - Evento sem chave de idempotência retorna `422`
 - Chave de idempotência UNIQUE, idempotente (retorna `already_processed` em retry)
 
 **OpenPix:**
+
 - Validação HMAC-SHA256
 - Payload sem `endToEndId` nem `correlationID` retorna `422`, sem fallback aleatório que quebraria idempotência
 - `end_to_end_id` UNIQUE como chave de idempotência
 
 **Stripe:**
+
 - Validação da assinatura via header `Stripe-Signature` (gem `stripe` quando presente, senão verificação HMAC própria, tolerância de 300s)
 - `id` do evento (`evt_...`) é a chave de idempotência, ausência retorna `422` (`missing_event_id`)
 - Apenas eventos de pagamento enfileiram o `PixWebhookJob`
