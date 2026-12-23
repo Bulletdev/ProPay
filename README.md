@@ -33,6 +33,7 @@
 
 - **PIX Único** - Geração de QR Code dinâmico (EMV/BR Code) via OpenPix
 - **PIX Recorrente** - Protocolo COBR do BACEN via Efi para assinaturas automatizadas
+- **Stripe Connect** - PIX processado via Connect direct charges na connected account do merchant com application fee da plataforma, e fallback na conta da plataforma quando não há merchant associado
 - **Carteira Interna** - Saldo por usuário com débito/crédito atômico e auditoria completa
 - **Assinaturas SaaS** - Planos Pro e Enterprise do ProStaff Analytics Hub com trial
 - **Prize Pool** - Distribuição automática de prêmios dos campeonatos do ArenaBR
@@ -100,6 +101,7 @@ Health: `http://localhost:5555/v1/health`
 - **Background Jobs**: Sidekiq 7
 - **Validação**: dry-validation 1.10
 - **Monitoramento**: Prometheus::Client
+- **Stripe**: stripe 13 (Connect direct charges, opcional - fallback via HTTPX quando a gem não está presente)
 
 ---
 
@@ -160,7 +162,7 @@ propay/
 │   ├── services/      # Lógica de negócio
 │   ├── jobs/          # Sidekiq workers
 │   ├── models/        # Sequel models
-│   ├── providers/     # OpenPix / Efi
+│   ├── providers/     # OpenPix / Efi / Stripe (Connect)
 │   ├── middleware/    # Auth, idempotência, rate limit
 │   └── validators/    # dry-validation schemas
 ├── bin/
@@ -214,7 +216,7 @@ Todas as mutações exigem `Idempotency-Key: <uuid-v4>`.
 - `GET /v1/ready` - Readiness (DB + Redis)
 
 #### Cobranças PIX
-- `POST   /v1/charges` - Criar cobrança
+- `POST   /v1/charges` - Criar cobrança (aceita `merchant_ref` opcional no body para rotear a uma connected account Stripe)
 - `GET    /v1/charges/:txid` - Consultar
 - `DELETE /v1/charges/:txid` - Cancelar
 - `POST   /v1/charges/:txid/refund` - Reembolso CDC (janela de 7 dias)
@@ -226,6 +228,7 @@ Todas as mutações exigem `Idempotency-Key: <uuid-v4>`.
   "description": "Inscrição Copa ArenaBR #1",
   "reference_type": "tournament_registration",
   "reference_id": 42,
+  "merchant_ref": "arena-br",
   "expires_in_seconds": 3600
 }
 ```
@@ -253,6 +256,13 @@ Todas as mutações exigem `Idempotency-Key: <uuid-v4>`.
 
 #### Clientes
 - `POST   /v1/customers` - Registrar usuário como cliente PIX (find-or-create, idempotente)
+
+#### Merchants (Stripe Connect)
+- `POST   /v1/merchants` - Cria connected account (body: `external_ref`, `contact_email`; opcionais `display_name`, `country`, `entity_type`)
+- `GET    /v1/merchants/:ref` - Status do merchant + capabilities
+- `POST   /v1/merchants/:ref/onboarding_link` - URL de onboarding hospedado (body: `refresh_url`, `return_url`)
+- `POST   /v1/merchants/:ref/account_session` - `client_secret` para onboarding embutido (Connect embedded)
+- `POST   /v1/merchants/:ref/refresh` - Re-sincroniza as capabilities a partir do Stripe
 
 #### Carteira
 - `GET    /v1/wallet`
@@ -288,15 +298,15 @@ Todas as mutações exigem `Idempotency-Key: <uuid-v4>`.
 
 ### PROVIDERS PIX
 
-| Recurso                  | OpenPix (Fase 1)          | Efi / Gerencianet (Fase 2) |
-|--------------------------|---------------------------|----------------------------|
-| PIX único                | Sim                       | Sim                        |
-| COBR (recorrente BACEN)  | Não                       | Sim                        |
-| Webhook                  | HMAC-SHA256               | mTLS + HMAC                |
-| Taxa                     | 0% (freemium PME)         | ~0,99%                     |
-| MEI aceito               | Sim                       | Sim                        |
+| Recurso                  | OpenPix (Fase 1)          | Efi / Gerencianet (Fase 2) | Stripe (Connect)                          |
+|--------------------------|---------------------------|----------------------------|-------------------------------------------|
+| PIX único                | Sim                       | Sim                        | Sim (PaymentIntent + `next_action`)       |
+| COBR (recorrente BACEN)  | Não                       | Sim                        | Não                                       |
+| Webhook                  | HMAC-SHA256               | mTLS + HMAC                | Assinatura Stripe (`Stripe-Signature`)    |
+| Taxa                     | 0% (freemium PME)         | ~0,99%                     | Application fee configurável (BPS + fixo) |
+| MEI aceito               | Sim                       | Sim                        | Via connected account                     |
 
-Abstração unificada - trocar de provider só muda `PROPAY_PROVIDER`.
+Abstração unificada - o provider é resolvido por `PROPAY_PROVIDER` (default global) ou, quando a cobrança informa `merchant_ref`, pelo provider do próprio merchant. No Stripe, a cobrança é uma direct charge na connected account do merchant com application fee da plataforma, e cai na conta da plataforma (sem fee) quando nenhum merchant é associado.
 
 ---
 
@@ -317,10 +327,25 @@ Abstração unificada - trocar de provider só muda `PROPAY_PROVIDER`.
 
 ### WEBHOOKS
 
+**Endpoints:**
+- `POST /v1/webhooks/openpix` - Confirmação de PIX (OpenPix)
+- `POST /v1/webhooks/stripe` - Eventos do Stripe (PaymentIntent)
+
+**Comum aos dois:**
 - Sempre responde `200 OK` em < 100ms (processamento assíncrono via Sidekiq)
-- Validação HMAC-SHA256 obrigatória (retorna `401` em assinatura inválida)
-- Payload sem `endToEndId` nem `correlationID` retorna `422` — sem fallback aleatório que quebraria idempotência
-- `end_to_end_id` UNIQUE → idempotente (retorna `already_processed` em retry)
+- Validação de assinatura obrigatória (retorna `401` em assinatura inválida)
+- Evento sem chave de idempotência retorna `422`
+- Chave de idempotência UNIQUE, idempotente (retorna `already_processed` em retry)
+
+**OpenPix:**
+- Validação HMAC-SHA256
+- Payload sem `endToEndId` nem `correlationID` retorna `422`, sem fallback aleatório que quebraria idempotência
+- `end_to_end_id` UNIQUE como chave de idempotência
+
+**Stripe:**
+- Validação da assinatura via header `Stripe-Signature` (gem `stripe` quando presente, senão verificação HMAC própria, tolerância de 300s)
+- `id` do evento (`evt_...`) é a chave de idempotência, ausência retorna `422` (`missing_event_id`)
+- Apenas eventos de pagamento enfileiram o `PixWebhookJob`
 
 ---
 
@@ -390,27 +415,35 @@ Executadas automaticamente pelo `bin/start` a cada inicialização do container 
 
 ### ENVIRONMENT VARIABLES
 
-| Variável                     | Obrigatória | Descrição |
-|------------------------------|-------------|-----------|
-| `DB_HOST`                    | Sim         | Host do PostgreSQL (ex: `propay-db`) |
-| `DB_PORT`                    | Sim         | Porta do PostgreSQL (ex: `5432`) |
-| `DB_NAME`                    | Sim         | Nome do banco (ex: `propay_development`) |
-| `DB_USER`                    | Sim         | Usuário do PostgreSQL |
-| `DB_PASSWORD`                | Sim         | Senha do PostgreSQL (suporta caracteres especiais) |
-| `REDIS_URL`                  | Sim         | Redis DB 1 (ex: `redis://redis:6379/1`) |
-| `INTERNAL_JWT_SECRET`        | Sim         | Mesmo do prostaff-api |
-| `PROPAY_OPENPIX_APP_ID`      | Fase 1      | OpenPix App ID |
-| `PROPAY_OPENPIX_SECRET`      | Fase 1      | Secret HMAC atual |
-| `PROPAY_OPENPIX_SECRET_PREV` | Não         | Secret HMAC anterior — usado durante rotação sem downtime |
-| `PROPAY_EFI_CLIENT_ID`       | Fase 2      | Efi Client ID |
-| `PROPAY_EFI_CLIENT_SECRET`   | Fase 2      | Efi Client Secret |
-| `PROPAY_EFI_CERT_PATH`       | Fase 2      | Caminho do certificado mTLS .p12 (ex: `/run/secrets/efi_cert.p12`) |
-| `PROPAY_PIX_KEY`             | Sim         | Chave PIX da conta |
-| `PROPAY_PROVIDER`            | Não         | `openpix` (default) ou `efi` |
-| `PROSTAFF_API_URL`           | Sim         | URL interna do prostaff-api |
-| `PROPAY_DB_PASSWORD`         | Sim         | Senha do banco próprio |
-| `MALLOC_ARENA_MAX`           | Não         | `2` (recomendado) |
-| `PORT`                       | Não         | 5555 (default) |
+| Variável                       | Obrigatória | Descrição |
+|--------------------------------|-------------|-----------|
+| `DB_HOST`                      | Sim         | Host do PostgreSQL (ex: `propay-db`) |
+| `DB_PORT`                      | Sim         | Porta do PostgreSQL (ex: `5432`) |
+| `DB_NAME`                      | Sim         | Nome do banco (ex: `propay_development`) |
+| `DB_USER`                      | Sim         | Usuário do PostgreSQL |
+| `DB_PASSWORD`                  | Sim         | Senha do PostgreSQL (suporta caracteres especiais) |
+| `REDIS_URL`                    | Sim         | Redis DB 1 (ex: `redis://redis:6379/1`) |
+| `INTERNAL_JWT_SECRET`          | Sim         | Mesmo do prostaff-api |
+| `PROPAY_OPENPIX_APP_ID`        | Fase 1      | OpenPix App ID |
+| `PROPAY_OPENPIX_SECRET`        | Fase 1      | Secret HMAC atual |
+| `PROPAY_OPENPIX_SECRET_PREV`   | Não         | Secret HMAC anterior — usado durante rotação sem downtime |
+| `PROPAY_EFI_CLIENT_ID`         | Fase 2      | Efi Client ID |
+| `PROPAY_EFI_CLIENT_SECRET`     | Fase 2      | Efi Client Secret |
+| `PROPAY_EFI_CERT_PATH`         | Fase 2      | Caminho do certificado mTLS .p12 (ex: `/run/secrets/efi_cert.p12`) |
+| `PROPAY_PIX_KEY`               | Sim         | Chave PIX da conta |
+| `PROPAY_PROVIDER`              | Não         | `openpix` (default), `efi` ou `stripe` |
+| `PROPAY_STRIPE_SECRET_KEY`     | Stripe      | Secret key (`sk_...`), somente via ENV |
+| `PROPAY_STRIPE_WEBHOOK_SECRET` | Stripe      | Secret do endpoint de webhook (`whsec_...`) |
+| `PROPAY_STRIPE_API_VERSION`    | Não         | Versão da API Stripe (default `2024-06-20`) |
+| `PROPAY_STRIPE_ACCOUNT_TYPE`   | Não         | Tipo de connected account (default `express`) |
+| `PROPAY_STRIPE_FEE_BPS`        | Não         | Application fee em basis points (default `0`) |
+| `PROPAY_STRIPE_FEE_FIXED_CENTS`| Não         | Application fee fixa em centavos (default `0`) |
+| `PROPAY_STRIPE_REQUEST_CARD`   | Não         | Solicita capability de cartão no onboarding (default `false`) |
+| `PROPAY_STRIPE_FORCE_HTTPX`    | Não         | Força o fallback HTTPX mesmo com a gem `stripe` presente (default `false`) |
+| `PROSTAFF_API_URL`             | Sim         | URL interna do prostaff-api |
+| `PROPAY_DB_PASSWORD`           | Sim         | Senha do banco próprio |
+| `MALLOC_ARENA_MAX`             | Não         | `2` (recomendado) |
+| `PORT`                         | Não         | 5555 (default) |
 
 **Pré-requisito externo:** CNPJ ativo (MEI é suficiente).
 
@@ -423,4 +456,3 @@ Executadas automaticamente pelo `bin/start` a cada inicialização do container 
 Released under: **GNU Affero General Public License v3.0 (AGPLv3)**
 
 > Prostaff.gg isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.
-```
