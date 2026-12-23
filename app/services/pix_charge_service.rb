@@ -3,8 +3,9 @@
 require 'securerandom'
 
 class PixChargeService
-  def initialize(customer:)
+  def initialize(customer:, merchant: nil)
     @customer = customer
+    @merchant = merchant
     @provider = build_provider
   end
 
@@ -25,11 +26,13 @@ class PixChargeService
 
     Charge.create(
       customer_id: @customer.id,
+      merchant_id: @merchant&.id,
       subscription_id: subscription_id,
       txid: txid,
-      provider: provider_name,
+      provider: resolved_provider_name,
       provider_id: result[:provider_id],
       amount_cents: amount_cents,
+      application_fee_cents: result[:application_fee_cents],
       status: 'active',
       qr_code: result[:qr_code],
       qr_code_url: result[:qr_code_url],
@@ -46,7 +49,7 @@ class PixChargeService
     raise ArgumentError, "charge not found: #{txid}" unless charge
     raise ArgumentError, "charge not cancellable (status=#{charge.status})" unless charge.status == 'active'
 
-    @provider.cancel_charge(txid: txid)
+    @provider.cancel_charge(txid: txid, provider_id: charge.provider_id)
     charge.update(status: 'cancelled')
     charge
   end
@@ -54,13 +57,15 @@ class PixChargeService
   private
 
   def build_provider
-    case provider_name
-    when 'efi' then EfiProvider.new
+    case resolved_provider_name
+    when 'stripe' then StripeProvider.new(merchant: @merchant)
+    when 'efi'    then EfiProvider.new
     else OpenpixProvider.new
     end
   end
 
-  def provider_name
-    ENV.fetch('PROPAY_PROVIDER', 'openpix')
+  # A merchant pins its own provider; otherwise fall back to the platform default.
+  def resolved_provider_name
+    @resolved_provider_name ||= @merchant&.provider || ENV.fetch('PROPAY_PROVIDER', 'openpix')
   end
 end

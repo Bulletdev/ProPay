@@ -3,13 +3,14 @@
 require 'dry-validation'
 
 class ChargeValidator < Dry::Validation::Contract
-  VALID_REFERENCE_TYPES = %w[subscription tournament_registration wallet_deposit].freeze
+  VALID_REFERENCE_TYPES = %w[subscription tournament_registration wallet_deposit exam_voucher].freeze
 
   params do
     required(:amount_cents).filled(:integer)
     required(:description).filled(:string)
     required(:reference_type).filled(:string)
-    optional(:reference_id).maybe(:integer)
+    # reference_id column is text (migration 009): accept integer or string ids.
+    optional(:reference_id).maybe { int? | str? }
     optional(:expires_in_seconds).maybe(:integer)
   end
 

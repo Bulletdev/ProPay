@@ -5,7 +5,9 @@ class BaseProvider
     raise NotImplementedError, "#{self.class}#create_charge not implemented"
   end
 
-  def cancel_charge(txid:)
+  # provider_id is optional for backward compatibility: providers whose charge id
+  # equals the ProPay txid (OpenPix) ignore it; Stripe needs it (PaymentIntent id).
+  def cancel_charge(txid:, provider_id: nil)
     raise NotImplementedError, "#{self.class}#cancel_charge not implemented"
   end
 

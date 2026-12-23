@@ -35,7 +35,7 @@ class EfiProvider < BaseProvider
     }
   end
 
-  def cancel_charge(_txid:)
+  def cancel_charge(**)
     true
   end
 
